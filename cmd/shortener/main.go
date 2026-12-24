@@ -6,6 +6,7 @@ import (
 	"errors"
 	stdlog "log"
 	"net/http"
+	_ "net/http/pprof"
 	"net/url"
 	"os"
 	"os/signal"
@@ -62,7 +63,7 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-
+	startPprof(cfg.PprofAddr, log)
 	srv := &http.Server{
 		Addr:    cfg.ServerAddr,
 		Handler: router,
@@ -93,6 +94,18 @@ func main() {
 	deleter.Close()
 	closeAuditor()
 	log.Info().Msg("server stopped")
+}
+
+func startPprof(addr string, log zerolog.Logger) {
+	if addr == "" {
+		return
+	}
+	go func() {
+		log.Info().Str("addr", addr).Msg("starting pprof server")
+		if err := http.ListenAndServe(addr, nil); err != nil {
+			log.Error().Err(err).Msg("pprof server failed")
+		}
+	}()
 }
 
 func newAuditor(cfg *config.Config, log zerolog.Logger) (handler.Auditor, func(), error) {

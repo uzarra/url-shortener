@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -278,21 +279,31 @@ func (h *Handler) GetUserURLs(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	response := make([]api.UserURLResponseItem, len(userURLs))
+	w.Header().Set(headerContentType, "application/json")
+	w.WriteHeader(http.StatusOK)
+	if err := writeUserURLs(w, userURLs); err != nil {
+		h.log.Error().Err(err).Msg("failed to write user urls")
+	}
+}
+
+func writeUserURLs(w io.Writer, userURLs []model.UserURL) error {
+	bw := bufio.NewWriter(w)
+	enc := json.NewEncoder(bw)
+	bw.WriteByte('[')
 	for i, u := range userURLs {
-		response[i] = api.UserURLResponseItem{
+		if i > 0 {
+			bw.WriteByte(',')
+		}
+		item := api.UserURLResponseItem{
 			ShortURL:    u.ShortURL,
 			OriginalURL: u.OriginalURL,
 		}
+		if err := enc.Encode(item); err != nil {
+			return err
+		}
 	}
-	jsonData, err := json.Marshal(response)
-	if err != nil {
-		h.serverError(w, r, http.StatusInternalServerError, "failed to marshal response", err)
-		return
-	}
-	w.Header().Set(headerContentType, "application/json")
-	w.WriteHeader(http.StatusOK)
-	w.Write(jsonData)
+	bw.WriteByte(']')
+	return bw.Flush()
 }
 
 func (h *Handler) DeleteUserURLs(w http.ResponseWriter, r *http.Request) {

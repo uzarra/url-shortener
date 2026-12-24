@@ -26,6 +26,7 @@ type Config struct {
 	DeleteMaxWorkers    int           `env:"DELETE_MAX_WORKERS"`
 	AuditFile           string        `env:"AUDIT_FILE"`
 	AuditURL            string        `env:"AUDIT_URL"`
+	PprofAddr           string        `env:"PPROF_ADDR"`
 }
 
 func Load() (*Config, error) {
@@ -40,6 +41,7 @@ func Load() (*Config, error) {
 	flag.IntVar(&cfg.DeleteMaxWorkers, "delete-max-workers", defaultDeleteMaxWorkers, "max concurrent delete writer goroutines")
 	flag.StringVar(&cfg.AuditFile, "audit-file", "", "path to audit log file; audit to file is disabled if empty")
 	flag.StringVar(&cfg.AuditURL, "audit-url", "", "url of remote audit receiver; remote audit is disabled if empty")
+	flag.StringVar(&cfg.PprofAddr, "pprof-addr", "", "address of pprof server; pprof is disabled if empty")
 	flag.Parse()
 	if err := env.Parse(&cfg); err != nil {
 		return nil, fmt.Errorf("parse env: %w", err)

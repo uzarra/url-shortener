@@ -2,9 +2,11 @@ package middleware
 
 import (
 	"compress/gzip"
+	"io"
 	"mime"
 	"net/http"
 	"strings"
+	"sync"
 )
 
 const (
@@ -15,6 +17,12 @@ const (
 var compressibleTypes = map[string]bool{
 	"application/json": true,
 	"text/html":        true,
+}
+
+var gzipWriterPool = sync.Pool{
+	New: func() any {
+		return gzip.NewWriter(io.Discard)
+	},
 }
 
 func Gzip(next http.Handler) http.Handler {
@@ -66,7 +74,8 @@ func (c *compressWriter) WriteHeader(statusCode int) {
 	if compressibleTypes[mediaType] && c.Header().Get(contentEncoding) == "" {
 		c.Header().Set(contentEncoding, "gzip")
 		c.Header().Del(contentLength)
-		c.zw = gzip.NewWriter(c.ResponseWriter)
+		c.zw = gzipWriterPool.Get().(*gzip.Writer)
+		c.zw.Reset(c.ResponseWriter)
 	}
 	c.ResponseWriter.WriteHeader(statusCode)
 }
@@ -85,5 +94,9 @@ func (c *compressWriter) Close() error {
 	if c.zw == nil {
 		return nil
 	}
-	return c.zw.Close()
+	err := c.zw.Close()
+	c.zw.Reset(io.Discard)
+	gzipWriterPool.Put(c.zw)
+	c.zw = nil
+	return err
 }
