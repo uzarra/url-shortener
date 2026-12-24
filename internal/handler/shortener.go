@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/rs/zerolog"
+
 	"github.com/uzarra/url-shortener/internal/api"
 	"github.com/uzarra/url-shortener/internal/audit"
 	"github.com/uzarra/url-shortener/internal/auth"

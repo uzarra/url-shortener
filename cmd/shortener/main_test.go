@@ -13,6 +13,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
 	"github.com/uzarra/url-shortener/internal/audit"
 	"github.com/uzarra/url-shortener/internal/config"
 )
