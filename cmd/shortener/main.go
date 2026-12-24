@@ -6,12 +6,14 @@ import (
 	"errors"
 	stdlog "log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
 	"github.com/rs/zerolog"
+	"github.com/uzarra/url-shortener/internal/audit"
 	"github.com/uzarra/url-shortener/internal/auth"
 	"github.com/uzarra/url-shortener/internal/config"
 	"github.com/uzarra/url-shortener/internal/handler"
@@ -22,6 +24,7 @@ import (
 
 const (
 	shutdownTimeout = 10 * time.Second
+	auditBufferSize = 1024
 )
 
 type storage interface {
@@ -49,7 +52,11 @@ func main() {
 	}
 	svc := service.NewShortener(repo, cfg.BaseURL)
 	deleter := service.NewDeleter(repo, log, cfg.DeleteBatchSize, cfg.DeleteFlushInterval, cfg.DeleteMaxWorkers)
-	h := handler.New(svc, deleter, pinger, log)
+	auditor, closeAuditor, err := newAuditor(cfg, log)
+	if err != nil {
+		log.Fatal().Err(err).Msg("init audit")
+	}
+	h := handler.New(svc, deleter, pinger, auditor, log)
 	authManager := auth.NewManager([]byte(cfg.SecretKey), auth.TokenTTL)
 	router := handler.NewRouter(h, log, authManager)
 
@@ -84,7 +91,49 @@ func main() {
 		log.Error().Err(err).Msg("server shutdown")
 	}
 	deleter.Close()
+	closeAuditor()
 	log.Info().Msg("server stopped")
+}
+
+func newAuditor(cfg *config.Config, log zerolog.Logger) (handler.Auditor, func(), error) {
+	if cfg.AuditFile == "" && cfg.AuditURL == "" {
+		log.Info().Msg("audit disabled")
+		return nil, func() {}, nil
+	}
+	var fileObserver *audit.FileObserver
+	if cfg.AuditFile != "" {
+		o, err := audit.NewFileObserver(cfg.AuditFile)
+		if err != nil {
+			return nil, nil, err
+		}
+		fileObserver = o
+	}
+	publisher := audit.NewPublisher(log, auditBufferSize)
+	if fileObserver != nil {
+		publisher.Register(fileObserver)
+		log.Info().Str("path", cfg.AuditFile).Msg("audit to file enabled")
+	}
+	if cfg.AuditURL != "" {
+		publisher.Register(audit.NewHTTPObserver(cfg.AuditURL))
+		log.Info().Str("url", redactURL(cfg.AuditURL)).Msg("remote audit enabled")
+	}
+	closeFn := func() {
+		publisher.Close()
+		if fileObserver != nil {
+			if err := fileObserver.Close(); err != nil {
+				log.Error().Err(err).Msg("close audit file")
+			}
+		}
+	}
+	return publisher, closeFn, nil
+}
+
+func redactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return u.Redacted()
 }
 
 func newRepository(cfg *config.Config, log zerolog.Logger) (storage, *sql.DB, error) {
