@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib"
+
 	"github.com/uzarra/url-shortener/internal/model"
 	"github.com/uzarra/url-shortener/migrations"
 )

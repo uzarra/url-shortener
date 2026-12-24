@@ -16,6 +16,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
+
 	"github.com/uzarra/url-shortener/internal/auth"
 	"github.com/uzarra/url-shortener/internal/model"
 	"github.com/uzarra/url-shortener/internal/service"
@@ -27,7 +28,7 @@ func TestHandler_Expand_BadId(t *testing.T) {
 	rctx.URLParams.Add("id", "")
 	badIDRequest = badIDRequest.WithContext(context.WithValue(badIDRequest.Context(), chi.RouteCtxKey, rctx))
 	rec := httptest.NewRecorder()
-	handler := New(newTestShortener(), nil, &testPinger{}, zerolog.Nop())
+	handler := New(newTestShortener(), nil, &testPinger{}, nil, zerolog.Nop())
 	handler.Expand(rec, badIDRequest)
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 }
@@ -38,7 +39,7 @@ func TestHandler_Expand_ExpandFails(t *testing.T) {
 	rctx.URLParams.Add("id", "qwe123qw")
 	badIDRequest = badIDRequest.WithContext(context.WithValue(badIDRequest.Context(), chi.RouteCtxKey, rctx))
 	rec := httptest.NewRecorder()
-	handler := New(newBadTestShortener(), nil, &testPinger{}, zerolog.Nop())
+	handler := New(newBadTestShortener(), nil, &testPinger{}, nil, zerolog.Nop())
 	handler.Expand(rec, badIDRequest)
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 }
@@ -49,7 +50,7 @@ func TestHandler_Expand(t *testing.T) {
 	rctx.URLParams.Add("id", "qwe123qw")
 	goodRequest = goodRequest.WithContext(context.WithValue(goodRequest.Context(), chi.RouteCtxKey, rctx))
 	rec := httptest.NewRecorder()
-	handler := New(newTestShortener(), nil, &testPinger{}, zerolog.Nop())
+	handler := New(newTestShortener(), nil, &testPinger{}, nil, zerolog.Nop())
 	handler.Expand(rec, goodRequest)
 	assert.Equal(t, http.StatusTemporaryRedirect, rec.Code)
 	assert.Equal(t, "https://yandex.ru", rec.Header().Get("Location"))
@@ -59,7 +60,7 @@ func TestHandler_Shorten_BadBody(t *testing.T) {
 	noBodyRequest := httptest.NewRequest(http.MethodPost, "/", nil)
 	noBodyRequest.Header.Set("Content-Type", "text/plain")
 	rec := httptest.NewRecorder()
-	handler := New(newTestShortener(), nil, &testPinger{}, zerolog.Nop())
+	handler := New(newTestShortener(), nil, &testPinger{}, nil, zerolog.Nop())
 	handler.Shorten(rec, noBodyRequest)
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 }
@@ -69,7 +70,7 @@ func TestHandler_Shorten_EmptyBody(t *testing.T) {
 		bytes.NewReader([]byte(``)))
 	emptyBodyRequest.Header.Set("Content-Type", "text/plain")
 	rec := httptest.NewRecorder()
-	handler := New(newTestShortener(), nil, &testPinger{}, zerolog.Nop())
+	handler := New(newTestShortener(), nil, &testPinger{}, nil, zerolog.Nop())
 	handler.Shorten(rec, emptyBodyRequest)
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 }
@@ -79,7 +80,7 @@ func TestHandler_Shorten_ShortenFails(t *testing.T) {
 		bytes.NewReader([]byte(`http://test.ru`)))
 	correctRequest.Header.Set("Content-Type", "text/plain")
 	rec := httptest.NewRecorder()
-	handler := New(newBadTestShortener(), nil, &testPinger{}, zerolog.Nop())
+	handler := New(newBadTestShortener(), nil, &testPinger{}, nil, zerolog.Nop())
 	handler.Shorten(rec, correctRequest)
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }
@@ -89,7 +90,7 @@ func TestHandler_Shorten(t *testing.T) {
 		bytes.NewReader([]byte(`http://test.ru`)))
 	correctRequest.Header.Set("Content-Type", "text/plain; charset=utf-8")
 	rec := httptest.NewRecorder()
-	handler := New(newTestShortener(), nil, &testPinger{}, zerolog.Nop())
+	handler := New(newTestShortener(), nil, &testPinger{}, nil, zerolog.Nop())
 	handler.Shorten(rec, correctRequest)
 	mediaType, _, _ := mime.ParseMediaType(rec.Header().Get("Content-Type"))
 	assert.Equal(t, http.StatusCreated, rec.Code)
@@ -102,7 +103,7 @@ func TestHandler_Shorten_Conflict(t *testing.T) {
 		bytes.NewReader([]byte(`http://test.ru`)))
 	request.Header.Set("Content-Type", "text/plain")
 	rec := httptest.NewRecorder()
-	handler := New(&conflictTestShortener{}, nil, &testPinger{}, zerolog.Nop())
+	handler := New(&conflictTestShortener{}, nil, &testPinger{}, nil, zerolog.Nop())
 	handler.Shorten(rec, request)
 	mediaType, _, _ := mime.ParseMediaType(rec.Header().Get("Content-Type"))
 	assert.Equal(t, http.StatusConflict, rec.Code)
@@ -115,7 +116,7 @@ func TestHandler_ShortenInBody_BadContentType(t *testing.T) {
 		bytes.NewReader([]byte(`{"url":"http://test.ru"}`)))
 	badContentTypeRequest.Header.Set("Content-Type", "text/plain")
 	rec := httptest.NewRecorder()
-	handler := New(newTestShortener(), nil, &testPinger{}, zerolog.Nop())
+	handler := New(newTestShortener(), nil, &testPinger{}, nil, zerolog.Nop())
 	handler.ShortenInBody(rec, badContentTypeRequest)
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 }
@@ -125,7 +126,7 @@ func TestHandler_ShortenInBody_BadJSON(t *testing.T) {
 		bytes.NewReader([]byte(`not json`)))
 	badJSONRequest.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	handler := New(newTestShortener(), nil, &testPinger{}, zerolog.Nop())
+	handler := New(newTestShortener(), nil, &testPinger{}, nil, zerolog.Nop())
 	handler.ShortenInBody(rec, badJSONRequest)
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 }
@@ -135,7 +136,7 @@ func TestHandler_ShortenInBody_EmptyURL(t *testing.T) {
 		bytes.NewReader([]byte(`{"url":"  "}`)))
 	emptyURLRequest.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	handler := New(newTestShortener(), nil, &testPinger{}, zerolog.Nop())
+	handler := New(newTestShortener(), nil, &testPinger{}, nil, zerolog.Nop())
 	handler.ShortenInBody(rec, emptyURLRequest)
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 }
@@ -146,7 +147,7 @@ func TestHandler_ShortenInBody_TooLargeBody(t *testing.T) {
 		bytes.NewReader([]byte(largeBody)))
 	tooLargeRequest.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	handler := New(newTestShortener(), nil, &testPinger{}, zerolog.Nop())
+	handler := New(newTestShortener(), nil, &testPinger{}, nil, zerolog.Nop())
 	handler.ShortenInBody(rec, tooLargeRequest)
 	assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
 }
@@ -156,7 +157,7 @@ func TestHandler_ShortenInBody_ShortenFails(t *testing.T) {
 		bytes.NewReader([]byte(`{"url":"http://test.ru"}`)))
 	correctRequest.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	handler := New(newBadTestShortener(), nil, &testPinger{}, zerolog.Nop())
+	handler := New(newBadTestShortener(), nil, &testPinger{}, nil, zerolog.Nop())
 	handler.ShortenInBody(rec, correctRequest)
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }
@@ -166,7 +167,7 @@ func TestHandler_ShortenInBody(t *testing.T) {
 		bytes.NewReader([]byte(`{"url":"http://test.ru"}`)))
 	correctRequest.Header.Set("Content-Type", "application/json; charset=utf-8")
 	rec := httptest.NewRecorder()
-	handler := New(newTestShortener(), nil, &testPinger{}, zerolog.Nop())
+	handler := New(newTestShortener(), nil, &testPinger{}, nil, zerolog.Nop())
 	handler.ShortenInBody(rec, correctRequest)
 	mediaType, _, _ := mime.ParseMediaType(rec.Header().Get("Content-Type"))
 	assert.Equal(t, http.StatusCreated, rec.Code)
@@ -179,7 +180,7 @@ func TestHandler_ShortenInBody_Conflict(t *testing.T) {
 		bytes.NewReader([]byte(`{"url":"http://test.ru"}`)))
 	request.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	handler := New(&conflictTestShortener{}, nil, &testPinger{}, zerolog.Nop())
+	handler := New(&conflictTestShortener{}, nil, &testPinger{}, nil, zerolog.Nop())
 	handler.ShortenInBody(rec, request)
 	mediaType, _, _ := mime.ParseMediaType(rec.Header().Get("Content-Type"))
 	assert.Equal(t, http.StatusConflict, rec.Code)
@@ -213,7 +214,7 @@ func TestHandler_ShortenBatch_BadRequest(t *testing.T) {
 				bytes.NewReader([]byte(tt.body)))
 			request.Header.Set("Content-Type", tt.contentType)
 			rec := httptest.NewRecorder()
-			handler := New(newTestShortener(), nil, &testPinger{}, zerolog.Nop())
+			handler := New(newTestShortener(), nil, &testPinger{}, nil, zerolog.Nop())
 			handler.ShortenBatch(rec, request)
 			assert.Equal(t, tt.want, rec.Code)
 		})
@@ -225,7 +226,7 @@ func TestHandler_ShortenBatch_ShortenFails(t *testing.T) {
 		bytes.NewReader([]byte(`[{"correlation_id":"1","original_url":"http://test.ru"}]`)))
 	request.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	handler := New(newBadTestShortener(), nil, &testPinger{}, zerolog.Nop())
+	handler := New(newBadTestShortener(), nil, &testPinger{}, nil, zerolog.Nop())
 	handler.ShortenBatch(rec, request)
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 	assert.NotContains(t, rec.Body.String(), "[")
@@ -239,7 +240,7 @@ func TestHandler_ShortenBatch(t *testing.T) {
 		]`)))
 	request.Header.Set("Content-Type", "application/json; charset=utf-8")
 	rec := httptest.NewRecorder()
-	handler := New(newTestShortener(), nil, &testPinger{}, zerolog.Nop())
+	handler := New(newTestShortener(), nil, &testPinger{}, nil, zerolog.Nop())
 	handler.ShortenBatch(rec, request)
 	mediaType, _, _ := mime.ParseMediaType(rec.Header().Get("Content-Type"))
 	assert.Equal(t, http.StatusCreated, rec.Code)
@@ -258,7 +259,7 @@ func TestHandler_ShortenBatch_Conflict(t *testing.T) {
 		]`)))
 	request.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	handler := New(&conflictTestShortener{}, nil, &testPinger{}, zerolog.Nop())
+	handler := New(&conflictTestShortener{}, nil, &testPinger{}, nil, zerolog.Nop())
 	handler.ShortenBatch(rec, request)
 	mediaType, _, _ := mime.ParseMediaType(rec.Header().Get("Content-Type"))
 	assert.Equal(t, http.StatusConflict, rec.Code)
@@ -281,7 +282,7 @@ func TestHandler_ShortenBatch_Gzip(t *testing.T) {
 	request.Header.Set("Accept-Encoding", "gzip")
 	rec := httptest.NewRecorder()
 	authManager := auth.NewManager([]byte("test"), auth.TokenTTL)
-	router := NewRouter(New(newTestShortener(), nil, &testPinger{}, zerolog.Nop()), zerolog.Nop(), authManager)
+	router := NewRouter(New(newTestShortener(), nil, &testPinger{}, nil, zerolog.Nop()), zerolog.Nop(), authManager)
 	router.ServeHTTP(rec, request)
 
 	assert.Equal(t, http.StatusCreated, rec.Code)
@@ -323,7 +324,7 @@ func TestHandler_Ping(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			request := httptest.NewRequest(http.MethodGet, "/ping", nil)
 			rec := httptest.NewRecorder()
-			handler := New(newTestShortener(), nil, tt.pinger, zerolog.Nop())
+			handler := New(newTestShortener(), nil, tt.pinger, nil, zerolog.Nop())
 			handler.Ping(rec, request)
 			assert.Equal(t, tt.want, rec.Code)
 		})
@@ -335,6 +336,7 @@ func TestNew(t *testing.T) {
 		svc  Shortener
 		del  Deleter
 		pngr Pinger
+		aud  Auditor
 		log  zerolog.Logger
 	}
 	tests := []struct {
@@ -348,19 +350,37 @@ func TestNew(t *testing.T) {
 				svc:  newTestShortener(),
 				del:  &testDeleter{},
 				pngr: &testPinger{},
+				aud:  &recordingAuditor{},
 				log:  zerolog.Nop(),
 			},
 			want: &Handler{
 				svc:  newTestShortener(),
 				del:  &testDeleter{},
 				pngr: &testPinger{},
+				aud:  &recordingAuditor{},
+				log:  zerolog.Nop(),
+			},
+		},
+		{
+			name: "nil auditor is replaced with no-op",
+			args: args{
+				svc:  newTestShortener(),
+				del:  &testDeleter{},
+				pngr: &testPinger{},
+				log:  zerolog.Nop(),
+			},
+			want: &Handler{
+				svc:  newTestShortener(),
+				del:  &testDeleter{},
+				pngr: &testPinger{},
+				aud:  nopAuditor{},
 				log:  zerolog.Nop(),
 			},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := New(tt.args.svc, tt.args.del, tt.args.pngr, tt.args.log); !reflect.DeepEqual(got, tt.want) {
+			if got := New(tt.args.svc, tt.args.del, tt.args.pngr, tt.args.aud, tt.args.log); !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("New() = %v, want %v", got, tt.want)
 			}
 		})
