@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/rs/zerolog"
 	"github.com/uzarra/url-shortener/internal/api"
+	"github.com/uzarra/url-shortener/internal/audit"
 	"github.com/uzarra/url-shortener/internal/auth"
 	"github.com/uzarra/url-shortener/internal/model"
 	"github.com/uzarra/url-shortener/internal/service"
@@ -36,18 +38,31 @@ type Deleter interface {
 	Delete(ctx context.Context, userID string, ids []string) error
 }
 
+type Auditor interface {
+	Publish(e audit.Event)
+}
+
+type nopAuditor struct{}
+
+func (nopAuditor) Publish(audit.Event) {}
+
 type Handler struct {
 	svc  Shortener
 	del  Deleter
 	pngr Pinger
+	aud  Auditor
 	log  zerolog.Logger
 }
 
-func New(svc Shortener, del Deleter, pngr Pinger, log zerolog.Logger) *Handler {
+func New(svc Shortener, del Deleter, pngr Pinger, aud Auditor, log zerolog.Logger) *Handler {
+	if aud == nil {
+		aud = nopAuditor{}
+	}
 	return &Handler{
 		svc:  svc,
 		del:  del,
 		pngr: pngr,
+		aud:  aud,
 		log:  log,
 	}
 }
@@ -74,7 +89,8 @@ func (h *Handler) Shorten(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "empty request body", http.StatusBadRequest)
 		return
 	}
-	shortURL, err := h.svc.Shorten(r.Context(), original, userIDFromRequest(r))
+	userID := userIDFromRequest(r)
+	shortURL, err := h.svc.Shorten(r.Context(), original, userID)
 	status := http.StatusCreated
 	switch {
 	case errors.Is(err, service.ErrConflict):
@@ -86,6 +102,9 @@ func (h *Handler) Shorten(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set(headerContentType, "text/plain")
 	w.WriteHeader(status)
 	w.Write([]byte(shortURL))
+	if status == http.StatusCreated {
+		h.aud.Publish(audit.NewEvent(audit.ActionShorten, userID, original))
+	}
 }
 
 func (h *Handler) Expand(w http.ResponseWriter, r *http.Request) {
@@ -105,6 +124,7 @@ func (h *Handler) Expand(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Location", originalURL)
 	w.WriteHeader(http.StatusTemporaryRedirect)
+	h.aud.Publish(audit.NewEvent(audit.ActionFollow, userIDFromRequest(r), originalURL))
 }
 
 func (h *Handler) ShortenInBody(w http.ResponseWriter, r *http.Request) {
@@ -128,7 +148,8 @@ func (h *Handler) ShortenInBody(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "empty url", http.StatusBadRequest)
 		return
 	}
-	shortURL, err := h.svc.Shorten(r.Context(), url, userIDFromRequest(r))
+	userID := userIDFromRequest(r)
+	shortURL, err := h.svc.Shorten(r.Context(), url, userID)
 	status := http.StatusCreated
 	switch {
 	case errors.Is(err, service.ErrConflict):
@@ -148,6 +169,9 @@ func (h *Handler) ShortenInBody(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set(headerContentType, "application/json")
 	w.WriteHeader(status)
 	w.Write(jsonData)
+	if status == http.StatusCreated {
+		h.aud.Publish(audit.NewEvent(audit.ActionShorten, userID, url))
+	}
 }
 
 func (h *Handler) Ping(w http.ResponseWriter, r *http.Request) {
@@ -255,21 +279,31 @@ func (h *Handler) GetUserURLs(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	response := make([]api.UserURLResponseItem, len(userURLs))
+	w.Header().Set(headerContentType, "application/json")
+	w.WriteHeader(http.StatusOK)
+	if err := writeUserURLs(w, userURLs); err != nil {
+		h.log.Error().Err(err).Msg("failed to write user urls")
+	}
+}
+
+func writeUserURLs(w io.Writer, userURLs []model.UserURL) error {
+	bw := bufio.NewWriter(w)
+	enc := json.NewEncoder(bw)
+	bw.WriteByte('[')
 	for i, u := range userURLs {
-		response[i] = api.UserURLResponseItem{
+		if i > 0 {
+			bw.WriteByte(',')
+		}
+		item := api.UserURLResponseItem{
 			ShortURL:    u.ShortURL,
 			OriginalURL: u.OriginalURL,
 		}
+		if err := enc.Encode(item); err != nil {
+			return err
+		}
 	}
-	jsonData, err := json.Marshal(response)
-	if err != nil {
-		h.serverError(w, r, http.StatusInternalServerError, "failed to marshal response", err)
-		return
-	}
-	w.Header().Set(headerContentType, "application/json")
-	w.WriteHeader(http.StatusOK)
-	w.Write(jsonData)
+	bw.WriteByte(']')
+	return bw.Flush()
 }
 
 func (h *Handler) DeleteUserURLs(w http.ResponseWriter, r *http.Request) {

@@ -111,7 +111,7 @@ func TestHandler_ServerErrorsAreLogged(t *testing.T) {
 			if tt.pngr != nil {
 				pngr = tt.pngr
 			}
-			h := New(tt.svc, tt.del, pngr, zerolog.New(&logBuf))
+			h := New(tt.svc, tt.del, pngr, nil, zerolog.New(&logBuf))
 
 			req := httptest.NewRequest(tt.method, tt.path, strings.NewReader(tt.body))
 			if tt.ctype != "" {
@@ -141,7 +141,7 @@ func TestHandler_ServerErrorsAreLogged(t *testing.T) {
 
 func TestHandler_ClientErrorsAreNotLogged(t *testing.T) {
 	var logBuf bytes.Buffer
-	h := New(newTestShortener(), &testDeleter{}, &testPinger{}, zerolog.New(&logBuf))
+	h := New(newTestShortener(), &testDeleter{}, &testPinger{}, nil, zerolog.New(&logBuf))
 
 	req := httptest.NewRequest(http.MethodPost, "/api/shorten", strings.NewReader("not json"))
 	req.Header.Set(headerContentType, "application/json")
