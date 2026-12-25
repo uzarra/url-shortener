@@ -8,11 +8,14 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
+// Claims is the payload of a user token.
 type Claims struct {
 	jwt.RegisteredClaims
+	// UserID is the UUID of the user.
 	UserID string `json:"user_id"`
 }
 
+// Build returns a signed token for userID.
 func (m *Manager) Build(userID string) (string, error) {
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, Claims{
 		ExpiresAt: jwt.NewNumericDate(time.Now().Add(m.ttl)),
@@ -27,6 +30,9 @@ func (m *Manager) Build(userID string) (string, error) {
 	return tokenString, nil
 }
 
+// Parse verifies tokenString and returns the user ID from it. The error wraps
+// ErrInvalidToken if the token cannot be trusted and is ErrNoUserID if the token
+// is valid but its user ID is not a UUID.
 func (m *Manager) Parse(tokenString string) (string, error) {
 	claims := &Claims{}
 	token, err := jwt.ParseWithClaims(tokenString, claims, func(token *jwt.Token) (any, error) {

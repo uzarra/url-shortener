@@ -1,3 +1,4 @@
+// Command loadgen generates HTTP load on a running URL shortener for profiling.
 package main
 
 import (

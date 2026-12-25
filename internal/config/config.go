@@ -1,3 +1,5 @@
+// Package config loads the application configuration from command-line flags
+// and environment variables.
 package config
 
 import (
@@ -15,20 +17,36 @@ const (
 	defaultDeleteMaxWorkers    = 10
 )
 
+// Config holds the application settings.
 type Config struct {
-	ServerAddr          string        `env:"SERVER_ADDRESS"`
-	BaseURL             string        `env:"BASE_URL"`
-	FileStoragePath     string        `env:"FILE_STORAGE_PATH"`
-	DatabaseDSN         string        `env:"DATABASE_DSN"`
-	SecretKey           string        `env:"SECRET_KEY"`
-	DeleteBatchSize     int           `env:"DELETE_BATCH_SIZE"`
+	// ServerAddr is the address the HTTP server listens on.
+	ServerAddr string `env:"SERVER_ADDRESS"`
+	// BaseURL is the prefix of generated short URLs.
+	BaseURL string `env:"BASE_URL"`
+	// FileStoragePath is the path to the storage file. It is used if
+	// DatabaseDSN is empty; if both are empty, URLs are kept in memory.
+	FileStoragePath string `env:"FILE_STORAGE_PATH"`
+	// DatabaseDSN is the PostgreSQL connection string.
+	DatabaseDSN string `env:"DATABASE_DSN"`
+	// SecretKey signs user tokens.
+	SecretKey string `env:"SECRET_KEY"`
+	// DeleteBatchSize is the maximum number of URLs deleted at once.
+	DeleteBatchSize int `env:"DELETE_BATCH_SIZE"`
+	// DeleteFlushInterval is how often an incomplete delete batch is flushed.
 	DeleteFlushInterval time.Duration `env:"DELETE_FLUSH_INTERVAL"`
-	DeleteMaxWorkers    int           `env:"DELETE_MAX_WORKERS"`
-	AuditFile           string        `env:"AUDIT_FILE"`
-	AuditURL            string        `env:"AUDIT_URL"`
-	PprofAddr           string        `env:"PPROF_ADDR"`
+	// DeleteMaxWorkers limits the number of delete requests queued concurrently.
+	DeleteMaxWorkers int `env:"DELETE_MAX_WORKERS"`
+	// AuditFile is the path to the audit log; empty disables audit to a file.
+	AuditFile string `env:"AUDIT_FILE"`
+	// AuditURL is the address of the remote audit receiver; empty disables
+	// remote audit.
+	AuditURL string `env:"AUDIT_URL"`
+	// PprofAddr is the address of the pprof server; empty disables it.
+	PprofAddr string `env:"PPROF_ADDR"`
 }
 
+// Load parses flags and environment variables and validates the result.
+// Environment variables take precedence over flags.
 func Load() (*Config, error) {
 	var cfg Config
 	flag.StringVar(&cfg.ServerAddr, "a", ":8080", "address and port to run server")

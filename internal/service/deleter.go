@@ -11,7 +11,9 @@ import (
 	"github.com/uzarra/url-shortener/internal/model"
 )
 
+// Errors returned by Deleter.
 var (
+	// ErrDeleterClosed means that the Deleter no longer accepts requests.
 	ErrDeleterClosed = errors.New("deleter closed")
 )
 
@@ -19,10 +21,15 @@ const (
 	flushTimeout = 5 * time.Second
 )
 
+// URLDeleter marks URLs as deleted in a storage.
 type URLDeleter interface {
+	// DeleteURLs deletes the URLs that belong to the users who requested it and
+	// ignores the rest.
 	DeleteURLs(ctx context.Context, reqs []model.DeleteRequest) error
 }
 
+// Deleter deletes URLs in the background, merging requests of different users into
+// batches. It is safe for concurrent use.
 type Deleter struct {
 	repo          URLDeleter
 	log           zerolog.Logger
@@ -36,6 +43,9 @@ type Deleter struct {
 	sem           chan struct{}
 }
 
+// NewDeleter starts a Deleter. A batch is flushed to repo when it reaches
+// batchSize or every flushInterval; maxWorkers limits the number of requests
+// queued concurrently. The caller must call Close to stop it.
 func NewDeleter(repo URLDeleter, log zerolog.Logger, batchSize int, flushInterval time.Duration, maxWorkers int) *Deleter {
 	deleter := &Deleter{
 		repo:          repo,
@@ -77,6 +87,10 @@ func (d *Deleter) run() {
 	}
 }
 
+// Delete schedules deletion of the user's URLs with the given short IDs and does
+// not wait for it to finish; storage errors are only logged. It blocks while all
+// workers are busy and returns the context error if ctx is done first. After Close
+// it returns ErrDeleterClosed.
 func (d *Deleter) Delete(ctx context.Context, userID string, ids []string) error {
 	if userID == "" || len(ids) == 0 {
 		return nil
@@ -118,6 +132,8 @@ func (d *Deleter) flush(buf []model.DeleteRequest) {
 	}
 }
 
+// Close stops accepting requests and waits until the accepted ones are flushed.
+// It may be called more than once.
 func (d *Deleter) Close() {
 	d.mu.Lock()
 	if d.closed {

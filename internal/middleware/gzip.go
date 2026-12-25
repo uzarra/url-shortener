@@ -25,6 +25,9 @@ var gzipWriterPool = sync.Pool{
 	},
 }
 
+// Gzip decompresses gzip request bodies and, if the client accepts gzip,
+// compresses JSON and HTML responses. A malformed gzip body results in
+// 400 Bad Request.
 func Gzip(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if hasGzip(r.Header.Get(contentEncoding)) {

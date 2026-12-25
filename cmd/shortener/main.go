@@ -1,3 +1,4 @@
+// Command shortener runs the URL shortening HTTP server.
 package main
 
 import (

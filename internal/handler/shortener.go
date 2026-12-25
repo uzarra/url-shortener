@@ -1,3 +1,4 @@
+// Package handler implements the HTTP API of the URL shortener.
 package handler
 
 import (
@@ -24,22 +25,37 @@ import (
 const maxBodyBytes = 1 << 20
 const headerContentType = "Content-Type"
 
+// Shortener is the URL shortening logic used by Handler.
 type Shortener interface {
+	// Shorten returns the short URL for url. If url has already been shortened,
+	// it returns the existing short URL and service.ErrConflict.
 	Shorten(ctx context.Context, url string, userID string) (string, error)
+	// Expand returns the original URL for a short ID, or service.ErrDeleted if
+	// the URL has been deleted.
 	Expand(ctx context.Context, id string) (string, error)
+	// ShortenBatch shortens several URLs. The bool result reports whether any of
+	// them had already been shortened.
 	ShortenBatch(ctx context.Context, batchItems []model.BatchItem, userID string) ([]model.BatchResult, bool, error)
+	// GetUserURLs returns the URLs shortened by the user.
 	GetUserURLs(ctx context.Context, userID string) ([]model.UserURL, error)
 }
 
+// Pinger checks the database connection. It is implemented by *sql.DB.
 type Pinger interface {
+	// PingContext returns an error if the database is unavailable.
 	PingContext(ctx context.Context) error
 }
 
+// Deleter accepts requests to delete URLs of a user.
 type Deleter interface {
+	// Delete schedules deletion of the user's URLs with the given short IDs.
 	Delete(ctx context.Context, userID string, ids []string) error
 }
 
+// Auditor receives events about user actions.
 type Auditor interface {
+	// Publish accepts an event. It is called while the request is being
+	// handled, so it should not block.
 	Publish(e audit.Event)
 }
 
@@ -47,6 +63,8 @@ type nopAuditor struct{}
 
 func (nopAuditor) Publish(audit.Event) {}
 
+// Handler serves the endpoints of the HTTP API. Use NewRouter to bind its methods
+// to routes.
 type Handler struct {
 	svc  Shortener
 	del  Deleter
@@ -55,6 +73,8 @@ type Handler struct {
 	log  zerolog.Logger
 }
 
+// New returns a Handler. A nil aud disables audit; with a nil pngr the Ping
+// endpoint always fails.
 func New(svc Shortener, del Deleter, pngr Pinger, aud Auditor, log zerolog.Logger) *Handler {
 	if aud == nil {
 		aud = nopAuditor{}
@@ -78,6 +98,12 @@ func (h *Handler) serverError(w http.ResponseWriter, r *http.Request, status int
 	http.Error(w, msg, status)
 }
 
+// Shorten handles POST /. The request body is the original URL in plain text, the
+// response body is the short URL.
+//
+// It responds with 201 if the URL is shortened, 409 and the existing short URL if
+// it was shortened before, 400 if the body is empty or unreadable, and 500 on an
+// internal error.
 func (h *Handler) Shorten(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	defer r.Body.Close()
@@ -108,6 +134,8 @@ func (h *Handler) Shorten(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// Expand handles GET /{id}. It responds with 307 and the original URL in the
+// Location header, 410 if the URL has been deleted, and 404 if it cannot be found.
 func (h *Handler) Expand(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if id == "" {
@@ -128,6 +156,12 @@ func (h *Handler) Expand(w http.ResponseWriter, r *http.Request) {
 	h.aud.Publish(audit.NewEvent(audit.ActionFollow, userIDFromRequest(r), originalURL))
 }
 
+// ShortenInBody handles POST /api/shorten. It accepts api.ShortenRequest and
+// responds with api.ShortenResponse, both in JSON.
+//
+// It responds with 201 if the URL is shortened, 409 and the existing short URL if
+// it was shortened before, 400 if the request is incorrect, 413 if the body is
+// larger than 1 MiB, and 500 on an internal error.
 func (h *Handler) ShortenInBody(w http.ResponseWriter, r *http.Request) {
 	contentType := r.Header.Get(headerContentType)
 	if mediaType, _, err := mime.ParseMediaType(contentType); err != nil || mediaType != "application/json" {
@@ -175,6 +209,8 @@ func (h *Handler) ShortenInBody(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// Ping handles GET /ping. It responds with 200 if the database is available and
+// 500 if it is unavailable or not configured.
 func (h *Handler) Ping(w http.ResponseWriter, r *http.Request) {
 	if h.pngr == nil {
 		h.serverError(w, r, http.StatusInternalServerError, "database is not configured", nil)
@@ -189,6 +225,13 @@ func (h *Handler) Ping(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
+// ShortenBatch handles POST /api/shorten/batch. It accepts an array of
+// api.ShortenBatchRequestItem and responds with an array of
+// api.ShortenBatchResponseItem, both in JSON.
+//
+// It responds with 201 if all URLs are new, 409 and the same body if any of them
+// was shortened before, 400 if the request is incorrect or empty, 413 if the body
+// is larger than 1 MiB, and 500 on an internal error.
 func (h *Handler) ShortenBatch(w http.ResponseWriter, r *http.Request) {
 	contentType := r.Header.Get(headerContentType)
 	if mediaType, _, err := mime.ParseMediaType(contentType); err != nil || mediaType != "application/json" {
@@ -266,6 +309,9 @@ func (h *Handler) requireUserID(w http.ResponseWriter, r *http.Request) (string,
 	return userID, true
 }
 
+// GetUserURLs handles GET /api/user/urls. It responds with 200 and a JSON array of
+// api.UserURLResponseItem, 204 if the user has no URLs, 401 if the user is unknown,
+// and 500 on an internal error.
 func (h *Handler) GetUserURLs(w http.ResponseWriter, r *http.Request) {
 	userID, ok := h.requireUserID(w, r)
 	if !ok {
@@ -307,6 +353,12 @@ func writeUserURLs(w io.Writer, userURLs []model.UserURL) error {
 	return bw.Flush()
 }
 
+// DeleteUserURLs handles DELETE /api/user/urls. It accepts a JSON array of short
+// IDs and deletes the corresponding URLs of the user asynchronously.
+//
+// It responds with 202 if the request is accepted, 400 if it is incorrect or empty,
+// 401 if the user is unknown, 413 if the body is larger than 1 MiB, and 503 if the
+// request cannot be accepted.
 func (h *Handler) DeleteUserURLs(w http.ResponseWriter, r *http.Request) {
 	userID, ok := h.requireUserID(w, r)
 	if !ok {

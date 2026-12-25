@@ -1,3 +1,4 @@
+// Package middleware provides the HTTP middleware of the service.
 package middleware
 
 import (
@@ -9,6 +10,10 @@ import (
 
 const cookieName = "url-shortener.token"
 
+// Auth returns middleware that puts the user ID from the token cookie into the
+// request context. If the cookie is missing or its token is invalid, a new user
+// ID is generated and its token is set in the response cookie. If the token is
+// valid but has no user ID, the request is passed on without one.
 func Auth(m *auth.Manager) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

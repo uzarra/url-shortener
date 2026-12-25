@@ -10,10 +10,15 @@ import (
 
 const notifyTimeout = 5 * time.Second
 
+// Observer receives audit events from a Publisher.
 type Observer interface {
+	// Notify handles a single event. The Publisher logs a returned error and
+	// does not retry.
 	Notify(ctx context.Context, e Event) error
 }
 
+// Publisher queues audit events and delivers them to observers in a background
+// goroutine. It is safe for concurrent use.
 type Publisher struct {
 	log       zerolog.Logger
 	events    chan Event
@@ -23,6 +28,8 @@ type Publisher struct {
 	closed    bool
 }
 
+// NewPublisher starts a Publisher whose queue holds up to bufferSize events.
+// The caller must call Close to stop it.
 func NewPublisher(log zerolog.Logger, bufferSize int) *Publisher {
 	p := &Publisher{
 		log:    log,
@@ -33,12 +40,15 @@ func NewPublisher(log zerolog.Logger, bufferSize int) *Publisher {
 	return p
 }
 
+// Register adds an observer that receives all events delivered from now on.
 func (p *Publisher) Register(o Observer) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.observers = append(p.observers, o)
 }
 
+// Publish queues e without blocking. If the queue is full or the Publisher is
+// closed, the event is dropped and a warning is logged.
 func (p *Publisher) Publish(e Event) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -53,6 +63,8 @@ func (p *Publisher) Publish(e Event) {
 	}
 }
 
+// Close stops accepting events and waits until the queued ones are delivered.
+// It may be called more than once.
 func (p *Publisher) Close() {
 	p.mu.Lock()
 	if p.closed {

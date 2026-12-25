@@ -14,11 +14,13 @@ const httpClientTimeout = 5 * time.Second
 
 var _ Observer = (*HTTPObserver)(nil)
 
+// HTTPObserver sends audit events to a remote receiver over HTTP.
 type HTTPObserver struct {
 	url    string
 	client *http.Client
 }
 
+// NewHTTPObserver returns an HTTPObserver that sends events to url.
 func NewHTTPObserver(url string) *HTTPObserver {
 	return &HTTPObserver{
 		url:    url,
@@ -26,6 +28,8 @@ func NewHTTPObserver(url string) *HTTPObserver {
 	}
 }
 
+// Notify sends e as JSON in a POST request. A response status outside the 2xx
+// range is an error.
 func (o *HTTPObserver) Notify(ctx context.Context, e Event) error {
 	data, err := json.Marshal(e)
 	if err != nil {
