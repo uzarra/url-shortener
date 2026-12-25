@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib"
+
 	"github.com/uzarra/url-shortener/internal/model"
 	"github.com/uzarra/url-shortener/migrations"
 )
@@ -23,10 +24,13 @@ const (
 	originalURLUniqueIndex = "urls_original_url_uniq"
 )
 
+// PostgresStorage keeps URLs in a PostgreSQL database.
 type PostgresStorage struct {
 	db *sql.DB
 }
 
+// NewPostgresStorage applies pending migrations to db and returns a storage that
+// uses it. The caller remains responsible for closing db.
 func NewPostgresStorage(db *sql.DB) (*PostgresStorage, error) {
 	err := migrateUp(db)
 	if err != nil {
@@ -37,6 +41,8 @@ func NewPostgresStorage(db *sql.DB) (*PostgresStorage, error) {
 	}, nil
 }
 
+// Save stores url. It returns ErrAlreadyExists if the short ID is taken and
+// ErrConflict if the original URL is already stored.
 func (s *PostgresStorage) Save(ctx context.Context, url model.URL) error {
 	_, err := s.db.ExecContext(ctx, insertURLQuery, url.ShortID, url.OriginalURL, url.UserID)
 	if err != nil {
@@ -45,6 +51,8 @@ func (s *PostgresStorage) Save(ctx context.Context, url model.URL) error {
 	return nil
 }
 
+// Load returns the original URL for the short ID. It returns ErrNotFound if
+// there is no such ID and ErrDeleted if the URL has been deleted.
 func (s *PostgresStorage) Load(ctx context.Context, id string) (string, error) {
 	var originalURL string
 	var deletedFlag bool
@@ -61,6 +69,8 @@ func (s *PostgresStorage) Load(ctx context.Context, id string) (string, error) {
 	return originalURL, nil
 }
 
+// SaveBatch stores either all urls or none of them with a single query. The
+// errors are the same as in Save.
 func (s *PostgresStorage) SaveBatch(ctx context.Context, urls []model.URL) error {
 	if len(urls) == 0 {
 		return nil
@@ -79,6 +89,8 @@ func (s *PostgresStorage) SaveBatch(ctx context.Context, urls []model.URL) error
 	return nil
 }
 
+// GetShortURLByOriginalURL returns the short ID for originalURL, even if the URL
+// has been deleted, or ErrNotFound if it is not stored.
 func (s *PostgresStorage) GetShortURLByOriginalURL(ctx context.Context, originalURL string) (string, error) {
 	var shortURL string
 	err := s.db.QueryRowContext(ctx, "SELECT short_url FROM urls WHERE original_url = $1", originalURL).Scan(&shortURL)
@@ -91,6 +103,8 @@ func (s *PostgresStorage) GetShortURLByOriginalURL(ctx context.Context, original
 	return shortURL, nil
 }
 
+// GetURLsByUserID returns the user's URLs that are not deleted, in the order they
+// were saved.
 func (s *PostgresStorage) GetURLsByUserID(ctx context.Context, userID string) ([]model.URL, error) {
 	if userID == "" {
 		return []model.URL{}, nil
@@ -115,6 +129,8 @@ func (s *PostgresStorage) GetURLsByUserID(ctx context.Context, userID string) ([
 	return urls, nil
 }
 
+// DeleteURLs marks the requested URLs as deleted. Unknown URLs and URLs of other
+// users are ignored.
 func (s *PostgresStorage) DeleteURLs(ctx context.Context, reqs []model.DeleteRequest) error {
 	var shortIDs []string
 	var userIDs []string
@@ -134,6 +150,8 @@ func (s *PostgresStorage) DeleteURLs(ctx context.Context, reqs []model.DeleteReq
 	return nil
 }
 
+// OpenPostgres returns a database handle for dsn. It does not check that the
+// database is reachable.
 func OpenPostgres(dsn string) (*sql.DB, error) {
 	db, err := sql.Open("pgx", dsn)
 	if err != nil {
