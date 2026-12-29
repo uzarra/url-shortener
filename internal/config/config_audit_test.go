@@ -76,26 +76,3 @@ func TestLoad_AuditSettings(t *testing.T) {
 		})
 	}
 }
-
-func TestLoad_InvalidAuditURL(t *testing.T) {
-	tests := []struct {
-		name string
-		url  string
-	}{
-		{name: "not a url", url: "not a url"},
-		{name: "relative path", url: "/audit"},
-		{name: "unsupported scheme", url: "ftp://audit.local/"},
-		{name: "missing host", url: "http:///audit"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			clearEnv(t, envKeys...)
-			resetCLI(t, "-audit-url", tt.url)
-			cfg, err := Load()
-			if err == nil {
-				t.Fatalf("Load() error = nil, want error for audit url %q (cfg = %+v)", tt.url, cfg)
-			}
-		})
-	}
-}

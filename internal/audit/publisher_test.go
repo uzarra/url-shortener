@@ -46,6 +46,13 @@ func testEvent(url string) Event {
 	return Event{TS: 1, Action: ActionShorten, UserID: "u1", URL: url}
 }
 
+func closePublisher(t *testing.T, p *Publisher) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, p.Close(ctx))
+}
+
 func TestPublisher_DeliversToAllObservers(t *testing.T) {
 	p := NewPublisher(zerolog.Nop(), 10)
 	first, second := &fakeObserver{}, &fakeObserver{}
@@ -56,7 +63,7 @@ func TestPublisher_DeliversToAllObservers(t *testing.T) {
 	for _, e := range events {
 		p.Publish(e)
 	}
-	p.Close()
+	closePublisher(t, p)
 
 	assert.Equal(t, events, first.snapshot())
 	assert.Equal(t, events, second.snapshot())
@@ -71,7 +78,7 @@ func TestPublisher_FailingObserverDoesNotAffectOthers(t *testing.T) {
 
 	e := testEvent("https://a.kz")
 	p.Publish(e)
-	p.Close()
+	closePublisher(t, p)
 
 	assert.Equal(t, []Event{e}, failing.snapshot())
 	assert.Equal(t, []Event{e}, healthy.snapshot())
@@ -83,7 +90,7 @@ func TestPublisher_NotifyContextHasDeadline(t *testing.T) {
 	p.Register(o)
 
 	p.Publish(testEvent("https://a.kz"))
-	p.Close()
+	closePublisher(t, p)
 
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -93,7 +100,7 @@ func TestPublisher_NotifyContextHasDeadline(t *testing.T) {
 func TestPublisher_WithoutObservers(t *testing.T) {
 	p := NewPublisher(zerolog.Nop(), 1)
 	p.Publish(testEvent("https://a.kz"))
-	p.Close()
+	closePublisher(t, p)
 }
 
 func TestPublisher_CloseDrainsQueue(t *testing.T) {
@@ -105,7 +112,7 @@ func TestPublisher_CloseDrainsQueue(t *testing.T) {
 	for range n {
 		p.Publish(testEvent("https://a.kz"))
 	}
-	p.Close()
+	closePublisher(t, p)
 
 	assert.Len(t, o.snapshot(), n)
 }
@@ -114,7 +121,7 @@ func TestPublisher_PublishAfterCloseIsDropped(t *testing.T) {
 	p := NewPublisher(zerolog.Nop(), 1)
 	o := &fakeObserver{}
 	p.Register(o)
-	p.Close()
+	closePublisher(t, p)
 
 	assert.NotPanics(t, func() { p.Publish(testEvent("https://a.kz")) })
 	assert.Empty(t, o.snapshot())
@@ -122,8 +129,8 @@ func TestPublisher_PublishAfterCloseIsDropped(t *testing.T) {
 
 func TestPublisher_CloseIsIdempotent(t *testing.T) {
 	p := NewPublisher(zerolog.Nop(), 1)
-	p.Close()
-	assert.NotPanics(t, p.Close)
+	closePublisher(t, p)
+	assert.NotPanics(t, func() { closePublisher(t, p) })
 }
 
 func TestPublisher_FullQueueDoesNotBlock(t *testing.T) {
@@ -151,7 +158,7 @@ func TestPublisher_FullQueueDoesNotBlock(t *testing.T) {
 	}
 
 	close(o.release)
-	p.Close()
+	closePublisher(t, p)
 
 	got := o.snapshot()
 	require.Len(t, got, 2)
@@ -173,7 +180,7 @@ func TestPublisher_ConcurrentPublishAndRegister(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	p.Close()
+	closePublisher(t, p)
 }
 
 func TestPublisher_ConcurrentPublishAndClose(t *testing.T) {
@@ -187,6 +194,50 @@ func TestPublisher_ConcurrentPublishAndClose(t *testing.T) {
 			}
 		})
 	}
-	p.Close()
+	closePublisher(t, p)
 	wg.Wait()
+}
+
+func TestPublisher_SlowObserverDoesNotBlockOthers(t *testing.T) {
+	p := NewPublisher(zerolog.Nop(), 10)
+	slow := &fakeObserver{release: make(chan struct{})}
+	healthy := &fakeObserver{}
+	p.Register(slow)
+	p.Register(healthy)
+
+	events := []Event{testEvent("https://a.kz"), testEvent("https://b.kz")}
+	for _, e := range events {
+		p.Publish(e)
+	}
+	assert.Eventually(t, func() bool { return len(healthy.snapshot()) == len(events) }, time.Second, time.Millisecond)
+	assert.Empty(t, slow.snapshot())
+
+	close(slow.release)
+	closePublisher(t, p)
+	assert.Equal(t, events, slow.snapshot())
+}
+
+func TestPublisher_CloseStopsWaitingWhenContextIsDone(t *testing.T) {
+	p := NewPublisher(zerolog.Nop(), 10)
+	stuck := &fakeObserver{started: make(chan struct{}, 2), release: make(chan struct{})}
+	p.Register(stuck)
+	p.Publish(testEvent("https://a.kz"))
+	p.Publish(testEvent("https://b.kz"))
+	<-stuck.started
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	require.ErrorIs(t, p.Close(ctx), context.DeadlineExceeded)
+
+	close(stuck.release)
+	closePublisher(t, p)
+	assert.Len(t, stuck.snapshot(), 1, "events queued after the deadline must be dropped")
+}
+
+func TestPublisher_RegisterAfterCloseIsIgnored(t *testing.T) {
+	p := NewPublisher(zerolog.Nop(), 1)
+	closePublisher(t, p)
+	o := &fakeObserver{}
+	assert.NotPanics(t, func() { p.Register(o) })
+	assert.Empty(t, o.snapshot())
 }

@@ -3,6 +3,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -10,6 +11,9 @@ import (
 	"log"
 	"net/http"
 	"net/http/cookiejar"
+	"net/url"
+	"path"
+	"strings"
 	"time"
 )
 
@@ -61,19 +65,21 @@ func newClient() (*http.Client, error) {
 }
 
 func run(client *http.Client, addr string) error {
-	shortURLs, err := shortenBatches(client, addr)
+	addr = strings.TrimRight(addr, "/")
+	runID := rand.Text()
+	ids, err := shortenBatches(client, addr, runID)
 	if err != nil {
 		return fmt.Errorf("shorten batch: %w", err)
 	}
 	for i := range shortenRequests {
-		body := fmt.Appendf(nil, "https://example.com/single/%d", i)
+		body := fmt.Appendf(nil, "https://example.com/%s/single/%d", runID, i)
 		if _, err := do(client, http.MethodPost, addr+"/", "text/plain", body, http.StatusCreated); err != nil {
 			return fmt.Errorf("shorten: %w", err)
 		}
 	}
 	for i := range expandRequests {
-		shortURL := shortURLs[i%len(shortURLs)]
-		if _, err := do(client, http.MethodGet, shortURL, "", nil, http.StatusTemporaryRedirect); err != nil {
+		id := ids[i%len(ids)]
+		if _, err := do(client, http.MethodGet, addr+"/"+id, "", nil, http.StatusTemporaryRedirect); err != nil {
 			return fmt.Errorf("expand: %w", err)
 		}
 	}
@@ -85,14 +91,14 @@ func run(client *http.Client, addr string) error {
 	return nil
 }
 
-func shortenBatches(client *http.Client, addr string) ([]string, error) {
-	shortURLs := make([]string, 0, batchRequests*batchSize)
+func shortenBatches(client *http.Client, addr, runID string) ([]string, error) {
+	ids := make([]string, 0, batchRequests*batchSize)
 	for i := range batchRequests {
 		items := make([]batchRequestItem, batchSize)
 		for j := range items {
 			items[j] = batchRequestItem{
 				CorrelationID: fmt.Sprintf("%d-%d", i, j),
-				OriginalURL:   fmt.Sprintf("https://example.com/batch/%d/%d", i, j),
+				OriginalURL:   fmt.Sprintf("https://example.com/%s/batch/%d/%d", runID, i, j),
 			}
 		}
 		body, err := json.Marshal(items)
@@ -108,14 +114,30 @@ func shortenBatches(client *http.Client, addr string) ([]string, error) {
 			return nil, fmt.Errorf("decode response: %w", err)
 		}
 		for _, result := range results {
-			shortURLs = append(shortURLs, result.ShortURL)
+			id, err := shortID(result.ShortURL)
+			if err != nil {
+				return nil, err
+			}
+			ids = append(ids, id)
 		}
 	}
-	return shortURLs, nil
+	return ids, nil
 }
 
-func do(client *http.Client, method, url, contentType string, body []byte, wantStatus int) ([]byte, error) {
-	req, err := http.NewRequest(method, url, bytes.NewReader(body))
+func shortID(shortURL string) (string, error) {
+	u, err := url.Parse(shortURL)
+	if err != nil {
+		return "", fmt.Errorf("parse short url: %w", err)
+	}
+	id := path.Base(u.Path)
+	if id == "." || id == "/" {
+		return "", fmt.Errorf("short url %q has no id", shortURL)
+	}
+	return id, nil
+}
+
+func do(client *http.Client, method, target, contentType string, body []byte, wantStatus int) ([]byte, error) {
+	req, err := http.NewRequest(method, target, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +154,7 @@ func do(client *http.Client, method, url, contentType string, body []byte, wantS
 		return nil, fmt.Errorf("read response: %w", err)
 	}
 	if resp.StatusCode != wantStatus {
-		return nil, fmt.Errorf("%s %s: got status %d, want %d", method, url, resp.StatusCode, wantStatus)
+		return nil, fmt.Errorf("%s %s: got status %d, want %d", method, target, resp.StatusCode, wantStatus)
 	}
 	return data, nil
 }

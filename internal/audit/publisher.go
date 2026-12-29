@@ -2,6 +2,7 @@ package audit
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
@@ -17,38 +18,58 @@ type Observer interface {
 	Notify(ctx context.Context, e Event) error
 }
 
-// Publisher queues audit events and delivers them to observers in a background
-// goroutine. It is safe for concurrent use.
+// Publisher delivers audit events to observers in the background. Every observer
+// has its own queue and goroutine, so a slow observer does not delay the others.
+// It is safe for concurrent use.
 type Publisher struct {
-	log       zerolog.Logger
-	events    chan Event
-	done      chan struct{}
-	mu        sync.RWMutex
-	observers []Observer
-	closed    bool
+	log        zerolog.Logger
+	bufferSize int
+	ctx        context.Context
+	cancel     context.CancelFunc
+	mu         sync.RWMutex
+	workers    []*worker
+	closed     bool
 }
 
-// NewPublisher starts a Publisher whose queue holds up to bufferSize events.
-// The caller must call Close to stop it.
+type worker struct {
+	observer Observer
+	events   chan Event
+	done     chan struct{}
+}
+
+// NewPublisher returns a Publisher that queues up to bufferSize events for each
+// observer. The caller must call Close to stop it.
 func NewPublisher(log zerolog.Logger, bufferSize int) *Publisher {
-	p := &Publisher{
-		log:    log,
-		events: make(chan Event, bufferSize),
-		done:   make(chan struct{}),
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Publisher{
+		log:        log,
+		bufferSize: bufferSize,
+		ctx:        ctx,
+		cancel:     cancel,
 	}
-	go p.run()
-	return p
 }
 
-// Register adds an observer that receives all events delivered from now on.
+// Register adds an observer that receives all events published from now on.
+// If the Publisher is closed, the observer is ignored and a warning is logged.
 func (p *Publisher) Register(o Observer) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.observers = append(p.observers, o)
+	if p.closed {
+		p.log.Warn().Msgf("audit publisher closed, observer %T ignored", o)
+		return
+	}
+	w := &worker{
+		observer: o,
+		events:   make(chan Event, p.bufferSize),
+		done:     make(chan struct{}),
+	}
+	p.workers = append(p.workers, w)
+	go p.run(w)
 }
 
-// Publish queues e without blocking. If the queue is full or the Publisher is
-// closed, the event is dropped and a warning is logged.
+// Publish queues e for every observer without blocking. If the queue of an
+// observer is full, the event is dropped for that observer only. If the Publisher
+// is closed, the event is dropped. A warning is logged in both cases.
 func (p *Publisher) Publish(e Event) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
@@ -56,46 +77,56 @@ func (p *Publisher) Publish(e Event) {
 		p.log.Warn().Str("action", string(e.Action)).Msg("audit publisher closed, event dropped")
 		return
 	}
-	select {
-	case p.events <- e:
-	default:
-		p.log.Warn().Str("action", string(e.Action)).Msg("audit queue is full, event dropped")
-	}
-}
-
-// Close stops accepting events and waits until the queued ones are delivered.
-// It may be called more than once.
-func (p *Publisher) Close() {
-	p.mu.Lock()
-	if p.closed {
-		p.mu.Unlock()
-		<-p.done
-		return
-	}
-	p.closed = true
-	close(p.events)
-	p.mu.Unlock()
-	<-p.done
-}
-
-func (p *Publisher) run() {
-	defer close(p.done)
-	for e := range p.events {
-		p.notifyAll(e)
-	}
-}
-
-func (p *Publisher) notifyAll(e Event) {
-	p.mu.RLock()
-	observers := make([]Observer, len(p.observers))
-	copy(observers, p.observers)
-	p.mu.RUnlock()
-
-	for _, o := range observers {
-		ctx, cancel := context.WithTimeout(context.Background(), notifyTimeout)
-		if err := o.Notify(ctx, e); err != nil {
-			p.log.Error().Err(err).Str("action", string(e.Action)).Msgf("audit observer %T failed", o)
+	for _, w := range p.workers {
+		select {
+		case w.events <- e:
+		default:
+			p.log.Warn().Str("action", string(e.Action)).Msgf("audit queue of %T is full, event dropped", w.observer)
 		}
-		cancel()
+	}
+}
+
+// Close stops accepting events and waits until the queued ones are delivered or
+// ctx is done. In the latter case it cancels the deliveries in progress, drops the
+// remaining events and returns the ctx error without waiting for the observers.
+// It may be called more than once.
+func (p *Publisher) Close(ctx context.Context) error {
+	p.mu.Lock()
+	if !p.closed {
+		p.closed = true
+		for _, w := range p.workers {
+			close(w.events)
+		}
+	}
+	workers := p.workers
+	p.mu.Unlock()
+
+	defer p.cancel()
+	for _, w := range workers {
+		select {
+		case <-w.done:
+		case <-ctx.Done():
+			return fmt.Errorf("deliver queued audit events: %w", ctx.Err())
+		}
+	}
+	return nil
+}
+
+func (p *Publisher) run(w *worker) {
+	defer close(w.done)
+	for e := range w.events {
+		if p.ctx.Err() != nil {
+			p.log.Warn().Int("events", len(w.events)+1).Msgf("audit publisher stopped, events for %T dropped", w.observer)
+			return
+		}
+		p.notify(w.observer, e)
+	}
+}
+
+func (p *Publisher) notify(o Observer, e Event) {
+	ctx, cancel := context.WithTimeout(p.ctx, notifyTimeout)
+	defer cancel()
+	if err := o.Notify(ctx, e); err != nil {
+		p.log.Error().Err(err).Str("action", string(e.Action)).Msgf("audit observer %T failed", o)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,6 +51,13 @@ func TestNewAuditor_InvalidFilePath(t *testing.T) {
 	assert.Error(t, err)
 }
 
+func TestNewAuditor_InvalidURL(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.log")
+	_, _, err := newAuditor(&config.Config{AuditFile: path, AuditURL: "ftp://audit.local/"}, zerolog.Nop())
+	require.Error(t, err)
+	assert.NoFileExists(t, path)
+}
+
 func TestNewAuditor_FileAndURL(t *testing.T) {
 	received := make(chan []byte, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -77,6 +85,15 @@ func TestNewAuditor_FileAndURL(t *testing.T) {
 }
 
 func TestRedactURL(t *testing.T) {
-	assert.Equal(t, "http://audit.local/events", redactURL("http://audit.local/events"))
-	assert.Equal(t, "http://user:xxxxx@audit.local/events", redactURL("http://user:secret@audit.local/events"))
+	u := url.URL{
+		Scheme:   "https",
+		User:     url.UserPassword("placeholder-user", "placeholder-pass"),
+		Host:     "audit.local:8443",
+		Path:     "/placeholder-path",
+		RawQuery: "key=placeholder-query",
+		Fragment: "placeholder-fragment",
+	}
+	assert.Equal(t, "https://audit.local:8443", redactURL(u.String()))
+	assert.Equal(t, "http://audit.local", redactURL("http://audit.local"))
+	assert.Empty(t, redactURL("http://audit.local:bad/"))
 }

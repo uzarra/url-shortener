@@ -19,6 +19,41 @@ type receivedRequest struct {
 	body        []byte
 }
 
+func newTestHTTPObserver(t *testing.T, url string) *HTTPObserver {
+	t.Helper()
+	o, err := NewHTTPObserver(url)
+	require.NoError(t, err)
+	return o
+}
+
+func TestNewHTTPObserver_InvalidURL(t *testing.T) {
+	tests := []struct {
+		name string
+		url  string
+	}{
+		{name: "empty", url: ""},
+		{name: "not a url", url: "not a url"},
+		{name: "relative path", url: "/audit"},
+		{name: "unsupported scheme", url: "ftp://audit.local/"},
+		{name: "missing host", url: "http:///audit"},
+		{name: "port without host", url: "http://:8080/audit"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			o, err := NewHTTPObserver(tt.url)
+			require.Error(t, err)
+			assert.Nil(t, o)
+		})
+	}
+}
+
+func TestNewHTTPObserver_ErrorDoesNotContainURL(t *testing.T) {
+	_, err := NewHTTPObserver("http://audit.local:bad/?key=placeholder")
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "placeholder")
+	assert.NotContains(t, err.Error(), "audit.local")
+}
+
 func TestHTTPObserver_SendsEventViaPOST(t *testing.T) {
 	received := make(chan receivedRequest, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -29,7 +64,7 @@ func TestHTTPObserver_SendsEventViaPOST(t *testing.T) {
 	defer srv.Close()
 
 	e := Event{TS: 12345678, Action: ActionShorten, UserID: "12315134", URL: "https://mylongdomain.com/my/long/path/"}
-	require.NoError(t, NewHTTPObserver(srv.URL).Notify(context.Background(), e))
+	require.NoError(t, newTestHTTPObserver(t, srv.URL).Notify(context.Background(), e))
 
 	req := <-received
 	assert.Equal(t, http.MethodPost, req.method)
@@ -61,7 +96,7 @@ func TestHTTPObserver_StatusCodes(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			err := NewHTTPObserver(srv.URL).Notify(context.Background(), Event{TS: 1, Action: ActionFollow, URL: "https://a.kz"})
+			err := newTestHTTPObserver(t, srv.URL).Notify(context.Background(), Event{TS: 1, Action: ActionFollow, URL: "https://a.kz"})
 			if tt.wantErr {
 				assert.Error(t, err)
 			} else {
@@ -76,8 +111,19 @@ func TestHTTPObserver_ReceiverUnavailable(t *testing.T) {
 	url := srv.URL
 	srv.Close()
 
-	err := NewHTTPObserver(url).Notify(context.Background(), Event{TS: 1, Action: ActionFollow, URL: "https://a.kz"})
+	err := newTestHTTPObserver(t, url).Notify(context.Background(), Event{TS: 1, Action: ActionFollow, URL: "https://a.kz"})
 	assert.Error(t, err)
+}
+
+func TestHTTPObserver_ErrorDoesNotContainURL(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	url := srv.URL + "/placeholder-path?key=placeholder-query"
+	srv.Close()
+
+	err := newTestHTTPObserver(t, url).Notify(context.Background(), Event{TS: 1, Action: ActionFollow, URL: "https://a.kz"})
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "placeholder")
+	assert.ErrorContains(t, err, "connect")
 }
 
 func TestHTTPObserver_RespectsContextDeadline(t *testing.T) {
@@ -92,7 +138,7 @@ func TestHTTPObserver_RespectsContextDeadline(t *testing.T) {
 	defer cancel()
 
 	start := time.Now()
-	err := NewHTTPObserver(srv.URL).Notify(ctx, Event{TS: 1, Action: ActionFollow, URL: "https://a.kz"})
+	err := newTestHTTPObserver(t, srv.URL).Notify(ctx, Event{TS: 1, Action: ActionFollow, URL: "https://a.kz"})
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.Less(t, time.Since(start), time.Second)
 }

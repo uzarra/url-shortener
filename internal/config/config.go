@@ -5,7 +5,6 @@ package config
 import (
 	"flag"
 	"fmt"
-	"net/url"
 	"time"
 
 	"github.com/caarlos0/env/v11"
@@ -41,7 +40,8 @@ type Config struct {
 	// AuditURL is the address of the remote audit receiver; empty disables
 	// remote audit.
 	AuditURL string `env:"AUDIT_URL"`
-	// PprofAddr is the address of the pprof server; empty disables it.
+	// PprofAddr is the address of the pprof server; empty disables it. Without a
+	// host, as in ":6060", the server listens on localhost only.
 	PprofAddr string `env:"PPROF_ADDR"`
 }
 
@@ -59,7 +59,7 @@ func Load() (*Config, error) {
 	flag.IntVar(&cfg.DeleteMaxWorkers, "delete-max-workers", defaultDeleteMaxWorkers, "max concurrent delete writer goroutines")
 	flag.StringVar(&cfg.AuditFile, "audit-file", "", "path to audit log file; audit to file is disabled if empty")
 	flag.StringVar(&cfg.AuditURL, "audit-url", "", "url of remote audit receiver; remote audit is disabled if empty")
-	flag.StringVar(&cfg.PprofAddr, "pprof-addr", "", "address of pprof server; pprof is disabled if empty")
+	flag.StringVar(&cfg.PprofAddr, "pprof-addr", "", "address of pprof server, localhost if the host is omitted; pprof is disabled if empty")
 	flag.Parse()
 	if err := env.Parse(&cfg); err != nil {
 		return nil, fmt.Errorf("parse env: %w", err)
@@ -76,25 +76,5 @@ func Load() (*Config, error) {
 	if cfg.DeleteMaxWorkers <= 0 {
 		return nil, fmt.Errorf("delete max workers must be positive, got %d", cfg.DeleteMaxWorkers)
 	}
-	if err := validateAuditURL(cfg.AuditURL); err != nil {
-		return nil, err
-	}
 	return &cfg, nil
-}
-
-func validateAuditURL(raw string) error {
-	if raw == "" {
-		return nil
-	}
-	u, err := url.ParseRequestURI(raw)
-	if err != nil {
-		return fmt.Errorf("invalid audit url: %w", err)
-	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return fmt.Errorf("invalid audit url: scheme must be http or https, got %q", u.Scheme)
-	}
-	if u.Host == "" {
-		return fmt.Errorf("invalid audit url: host must not be empty")
-	}
-	return nil
 }

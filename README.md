@@ -48,53 +48,123 @@ git fetch template && git checkout template/v2 .github
 Что сделано:
 
 - `gzip.Writer` переиспользуется через `sync.Pool`;
-- `GET /api/user/urls` пишет JSON потоково, без сборки всего ответа в памяти.
+- `GET /api/user/urls` пишет JSON потоково, без сборки всего ответа в памяти;
+- все элементы ответа кодируются через указатель на одну переменную, без аллокаций на каждый элемент.
 
-Результат `go tool pprof -top -diff_base=profiles/base.pprof profiles/result.pprof`:
+Итог: за один и тот же сценарий нагрузки сервис выделяет 698 МБ вместо 3144 МБ, то есть на 78% меньше.
+Повторный замер дал 675 МБ вместо 3129 МБ.
+
+### Сценарий нагрузки
+
+`cmd/loadgen` от имени одного пользователя последовательно отправляет:
+
+| Запрос | Количество |
+|---|---|
+| `POST /api/shorten/batch` по 100 URL | 50 |
+| `POST /` | 1000 |
+| `GET /{id}` | 5000 |
+| `GET /api/user/urls`, по 6000 URL в ответе, со сжатием gzip | 500 |
+
+Сервер хранит данные в памяти, аудит выключен. Профиль `allocs` снимается сразу после нагрузки и
+показывает всю память, выделенную с запуска сервера (`alloc_space`).
+
+### Как воспроизвести
+
+Сборка текущей версии и версии до оптимизаций. Вторая — это коммит `535d920`, где уже есть pprof, с
+обработчиком и gzip из предыдущего коммита `e043c9f`:
 
 ```sh
-File: shortener
+DIR=$(mktemp -d)
+go build -trimpath -o "$DIR/loadgen" ./cmd/loadgen
+go build -trimpath -o "$DIR/shortener_result" ./cmd/shortener
+
+mkdir "$DIR/base"
+git archive 535d920 | tar -x -C "$DIR/base"
+for f in internal/handler/shortener.go internal/middleware/gzip.go; do
+  git show "e043c9f:$f" > "$DIR/base/$f"
+done
+(cd "$DIR/base" && go build -trimpath -o "$DIR/shortener_base" ./cmd/shortener)
+```
+
+Замер. Сервер запускается заново для каждой версии:
+
+```sh
+SERVER_ADDRESS=localhost:8080 PPROF_ADDR=localhost:6060 "$DIR/shortener_base"
+```
+
+В другом терминале с тем же значением `DIR`:
+
+```sh
+"$DIR/loadgen" -addr http://localhost:8080
+curl -sf http://localhost:6060/debug/pprof/allocs -o profiles/base.pprof
+```
+
+Затем то же самое для `shortener_result` и `profiles/result.pprof`.
+
+### Разбор профиля
+
+До оптимизаций 97% памяти выделял `GET /api/user/urls`:
+
+- `json.Marshal` — 2125 МБ (68%): ответ целиком собирался в растущем буфере (`slices.Grow`) и затем
+  копировался (`bytes.Clone`);
+- `flate.NewWriter` — 399 МБ (13%): новый `gzip.Writer` создавался на каждый ответ;
+- срез `[]api.UserURLResponseItem` в обработчике — 89 МБ (3%).
+
+Что изменилось:
+
+- `json.Marshal`, `slices.Grow` и `bytes.Clone` ушли из заметных строк профиля;
+- `flate.NewWriter` — 199 МБ, вдвое меньше;
+- у `writeUserURLs` собственных аллокаций в профиле нет.
+
+Положительные значения в diff не означают, что код стал выделять больше:
+
+- `writeUserURLs` и `json.(*Encoder).Encode` положительны только в столбце `cum`. Раньше `gzip.Writer`
+  вызывался из `GetUserURLs` напрямую, а теперь через них, поэтому его память учитывается и в этих строках;
+- код `service.(*Shortener).GetUserURLs` не менялся. Небольшой прирост — погрешность: профиль
+  строится по выборке аллокаций. С `GODEBUG=memprofilerate=1`, то есть без выборки, обе версии
+  выделяют там почти поровну, 349 и 345 МБ, а общий итог — 614 МБ вместо 2841 МБ, тоже на 78% меньше.
+
+### Сравнение профилей
+
+Результат `go tool pprof -top -unit=mb -diff_base=profiles/base.pprof profiles/result.pprof`:
+
+```
+File: shortener_result
 Type: alloc_space
-Time: 2026-12-25 00:04:23 +05
-Showing nodes accounting for -1886.65MB, 69.23% of 2725.25MB total
-Dropped 149 nodes (cum <= 13.63MB)
+Time: 2026-12-29 20:54:55 +05
+Showing nodes accounting for -2458.62MB, 78.21% of 3143.58MB total
+Dropped 180 nodes (cum <= 15.72MB)
       flat  flat%   sum%        cum   cum%
- -846.78MB 31.07% 31.07%  -846.78MB 31.07%  slices.Grow[go.shape.[]uint8,go.shape.uint8] (inline)
- -554.28MB 20.34% 51.41% -1401.06MB 51.41%  encoding/json/v2.makeStructArshaler.func2
- -270.86MB  9.94% 61.35%  -270.86MB  9.94%  bytes.Clone (inline)
- -120.94MB  4.44% 65.79%  -120.94MB  4.44%  compress/flate.newFastEnc (inline)
-   91.50MB  3.36% 62.43%    91.50MB  3.36%  reflect.unsafe_New
-  -88.74MB  3.26% 65.69% -1853.37MB 68.01%  github.com/uzarra/url-shortener/internal/handler.(*Handler).GetUserURLs
-      86MB  3.16% 62.53%   445.58MB 16.35%  github.com/uzarra/url-shortener/internal/handler.writeUserURLs
-  -83.38MB  3.06% 65.59%   -83.38MB  3.06%  compress/flate.(*fastGen).addBlock
-  -67.83MB  2.49% 68.08%  -206.54MB  7.58%  compress/flate.NewWriter (inline)
-  -15.68MB  0.58% 68.65%   -15.68MB  0.58%  github.com/uzarra/url-shortener/internal/repository.(*Storage).GetURLsByUserID
-  -12.77MB  0.47% 69.12%  -138.71MB  5.09%  compress/flate.(*compressor).init
-   -3.40MB  0.12% 69.25%   -19.09MB   0.7%  github.com/uzarra/url-shortener/internal/service.(*Shortener).GetUserURLs
-       1MB 0.037% 69.21%   -30.04MB  1.10%  github.com/uzarra/url-shortener/internal/handler.(*Handler).ShortenBatch
-   -0.50MB 0.018% 69.23% -1885.14MB 69.17%  github.com/uzarra/url-shortener/internal/middleware.Gzip.func1
-         0     0% 69.23%   260.56MB  9.56%  bufio.(*Writer).Flush
-         0     0% 69.23%   260.56MB  9.56%  bufio.(*Writer).Write
-         0     0% 69.23%   -76.14MB  2.79%  compress/flate.(*Writer).Write (inline)
-         0     0% 69.23%   -84.88MB  3.11%  compress/flate.(*compressor).deflateFast
-         0     0% 69.23%   -76.14MB  2.79%  compress/flate.(*compressor).write
-         0     0% 69.23%   -83.38MB  3.06%  compress/flate.(*fastEncL6).encode
-         0     0% 69.23%  -282.68MB 10.37%  compress/gzip.(*Writer).Write
-         0     0% 69.23%   357.07MB 13.10%  encoding/json.(*Encoder).Encode
-         0     0% 69.23% -1674.42MB 61.44%  encoding/json.Marshal (inline)
-         0     0% 69.23%  -846.78MB 31.07%  encoding/json/internal/jsonwire.AppendQuote
-         0     0% 69.23% -1674.42MB 61.44%  encoding/json/v2.Marshal
-         0     0% 69.23%    93.50MB  3.43%  encoding/json/v2.MarshalEncode
-         0     0% 69.23% -1401.06MB 51.41%  encoding/json/v2.makeSliceArshaler.func2
-         0     0% 69.23%  -846.78MB 31.07%  encoding/json/v2.makeStringArshaler.func1
-         0     0% 69.23% -1307.56MB 47.98%  encoding/json/v2.marshalEncode
-         0     0% 69.23% -1885.15MB 69.17%  github.com/go-chi/chi/v5.(*Mux).ServeHTTP
-         0     0% 69.23% -1883.41MB 69.11%  github.com/go-chi/chi/v5.(*Mux).routeHTTP
-         0     0% 69.23%  -282.68MB 10.37%  github.com/uzarra/url-shortener/internal/middleware.(*compressWriter).Write
-         0     0% 69.23% -1876.40MB 68.85%  github.com/uzarra/url-shortener/internal/middleware.Auth.func1.1
-         0     0% 69.23% -1887.65MB 69.27%  github.com/uzarra/url-shortener/internal/middleware.Logger.func1.1
-         0     0% 69.23% -1887.15MB 69.25%  net/http.(*conn).serve
-         0     0% 69.23% -1887.65MB 69.27%  net/http.HandlerFunc.ServeHTTP
-         0     0% 69.23% -1885.15MB 69.17%  net/http.serverHandler.ServeHTTP
-         0     0% 69.23%    91.50MB  3.36%  reflect.New
+-1477.91MB 47.01% 47.01% -1477.91MB 47.01%  slices.Grow[go.shape.[]uint8,go.shape.uint8] (inline)
+ -368.24MB 11.71% 58.73%  -368.24MB 11.71%  bytes.Clone (inline)
+ -275.48MB  8.76% 67.49% -1752.90MB 55.76%  encoding/json/v2.makeStructArshaler.func2
+ -108.05MB  3.44% 70.93%  -108.05MB  3.44%  compress/flate.newFastEnc (inline)
+  -89.24MB  2.84% 73.77% -2415.10MB 76.83%  github.com/uzarra/url-shortener/internal/handler.(*Handler).GetUserURLs
+  -76.15MB  2.42% 76.19%  -200.26MB  6.37%  compress/flate.NewWriter (inline)
+  -71.78MB  2.28% 78.47%   -71.78MB  2.28%  compress/flate.(*fastGen).addBlock
+   25.79MB  0.82% 77.65%    37.39MB  1.19%  github.com/uzarra/url-shortener/internal/service.(*Shortener).GetUserURLs
+  -17.55MB  0.56% 78.21%  -124.11MB  3.95%  compress/flate.(*compressor).init
+         0     0% 78.21%   -63.04MB  2.01%  compress/flate.(*Writer).Write (inline)
+         0     0% 78.21%   -72.28MB  2.30%  compress/flate.(*compressor).deflateFast
+         0     0% 78.21%   -63.04MB  2.01%  compress/flate.(*compressor).write
+         0     0% 78.21%   -71.78MB  2.28%  compress/flate.(*fastEncL6).encode
+         0     0% 78.21%  -263.29MB  8.38%  compress/gzip.(*Writer).Write
+         0     0% 78.21%    86.74MB  2.76%  encoding/json.(*Encoder).Encode
+         0     0% 78.21% -2124.14MB 67.57%  encoding/json.Marshal (inline)
+         0     0% 78.21% -1477.91MB 47.01%  encoding/json/internal/jsonwire.AppendQuote
+         0     0% 78.21% -2124.14MB 67.57%  encoding/json/v2.Marshal
+         0     0% 78.21% -1752.90MB 55.76%  encoding/json/v2.makeSliceArshaler.func2
+         0     0% 78.21% -1477.41MB 47.00%  encoding/json/v2.makeStringArshaler.func1
+         0     0% 78.21% -1752.90MB 55.76%  encoding/json/v2.marshalEncode
+         0     0% 78.21% -2449.46MB 77.92%  github.com/go-chi/chi/v5.(*Mux).ServeHTTP
+         0     0% 78.21% -2440.22MB 77.63%  github.com/go-chi/chi/v5.(*Mux).routeHTTP
+         0     0% 78.21%   -26.17MB  0.83%  github.com/uzarra/url-shortener/internal/handler.(*Handler).ShortenBatch
+         0     0% 78.21%   273.43MB  8.70%  github.com/uzarra/url-shortener/internal/handler.writeUserURLs
+         0     0% 78.21%  -263.29MB  8.38%  github.com/uzarra/url-shortener/internal/middleware.(*compressWriter).Write
+         0     0% 78.21% -2436.72MB 77.51%  github.com/uzarra/url-shortener/internal/middleware.Auth.func1.1
+         0     0% 78.21% -2446.96MB 77.84%  github.com/uzarra/url-shortener/internal/middleware.Gzip.func1
+         0     0% 78.21% -2445.96MB 77.81%  github.com/uzarra/url-shortener/internal/middleware.Logger.func1.1
+         0     0% 78.21% -2445.46MB 77.79%  net/http.(*conn).serve
+         0     0% 78.21% -2446.46MB 77.82%  net/http.HandlerFunc.ServeHTTP
+         0     0% 78.21% -2449.96MB 77.94%  net/http.serverHandler.ServeHTTP
 ```

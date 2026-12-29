@@ -2,7 +2,6 @@
 package handler
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -333,24 +332,29 @@ func (h *Handler) GetUserURLs(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// writeUserURLs streams userURLs to w as a JSON array. All elements are encoded
+// through a pointer to one item to avoid allocations per element.
 func writeUserURLs(w io.Writer, userURLs []model.UserURL) error {
-	bw := bufio.NewWriter(w)
-	enc := json.NewEncoder(bw)
-	bw.WriteByte('[')
+	if _, err := w.Write([]byte{'['}); err != nil {
+		return err
+	}
+	enc := json.NewEncoder(w)
+	comma := []byte{','}
+	var item api.UserURLResponseItem
 	for i, u := range userURLs {
 		if i > 0 {
-			bw.WriteByte(',')
+			if _, err := w.Write(comma); err != nil {
+				return err
+			}
 		}
-		item := api.UserURLResponseItem{
-			ShortURL:    u.ShortURL,
-			OriginalURL: u.OriginalURL,
-		}
-		if err := enc.Encode(item); err != nil {
+		item.ShortURL = u.ShortURL
+		item.OriginalURL = u.OriginalURL
+		if err := enc.Encode(&item); err != nil {
 			return err
 		}
 	}
-	bw.WriteByte(']')
-	return bw.Flush()
+	_, err := w.Write([]byte{']'})
+	return err
 }
 
 // DeleteUserURLs handles DELETE /api/user/urls. It accepts a JSON array of short
