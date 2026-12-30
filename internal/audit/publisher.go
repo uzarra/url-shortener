@@ -2,6 +2,7 @@ package audit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -9,7 +10,10 @@ import (
 	"github.com/rs/zerolog"
 )
 
-const notifyTimeout = 5 * time.Second
+const (
+	notifyTimeout     = 5 * time.Second
+	workerStopTimeout = time.Second
+)
 
 // Observer receives audit events from a Publisher.
 type Observer interface {
@@ -88,8 +92,12 @@ func (p *Publisher) Publish(e Event) {
 
 // Close stops accepting events and waits until the queued ones are delivered or
 // ctx is done. In the latter case it cancels the deliveries in progress, drops the
-// remaining events and returns the ctx error without waiting for the observers.
-// It may be called more than once.
+// remaining events, waits for the workers to stop and returns the ctx error.
+//
+// After Close returns, observers are no longer used and may be closed. The only
+// exception is an observer that does not return within workerStopTimeout after its
+// context is cancelled: Close then returns an error that says so. Close may be
+// called more than once.
 func (p *Publisher) Close(ctx context.Context) error {
 	p.mu.Lock()
 	if !p.closed {
@@ -102,11 +110,27 @@ func (p *Publisher) Close(ctx context.Context) error {
 	p.mu.Unlock()
 
 	defer p.cancel()
+	err := waitWorkers(ctx, workers)
+	if err == nil {
+		return nil
+	}
+	p.cancel()
+	err = fmt.Errorf("deliver queued audit events: %w", err)
+
+	stopCtx, cancel := context.WithTimeout(context.Background(), workerStopTimeout)
+	defer cancel()
+	if stopErr := waitWorkers(stopCtx, workers); stopErr != nil {
+		return errors.Join(err, fmt.Errorf("stop audit workers: %w", stopErr))
+	}
+	return err
+}
+
+func waitWorkers(ctx context.Context, workers []*worker) error {
 	for _, w := range workers {
 		select {
 		case <-w.done:
 		case <-ctx.Done():
-			return fmt.Errorf("deliver queued audit events: %w", ctx.Err())
+			return ctx.Err()
 		}
 	}
 	return nil

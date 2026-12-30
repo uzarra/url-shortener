@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -227,7 +228,9 @@ func TestPublisher_CloseStopsWaitingWhenContextIsDone(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	require.ErrorIs(t, p.Close(ctx), context.DeadlineExceeded)
+	err := p.Close(ctx)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorContains(t, err, "stop audit workers")
 
 	close(stuck.release)
 	closePublisher(t, p)
@@ -240,4 +243,33 @@ func TestPublisher_RegisterAfterCloseIsIgnored(t *testing.T) {
 	o := &fakeObserver{}
 	assert.NotPanics(t, func() { p.Register(o) })
 	assert.Empty(t, o.snapshot())
+}
+
+type cancelAwareObserver struct {
+	started  chan struct{}
+	finished atomic.Bool
+}
+
+func (o *cancelAwareObserver) Notify(ctx context.Context, _ Event) error {
+	close(o.started)
+	<-ctx.Done()
+	time.Sleep(50 * time.Millisecond)
+	o.finished.Store(true)
+	return ctx.Err()
+}
+
+func TestPublisher_CloseWaitsForWorkersAfterCancel(t *testing.T) {
+	p := NewPublisher(zerolog.Nop(), 10)
+	o := &cancelAwareObserver{started: make(chan struct{})}
+	p.Register(o)
+	p.Publish(testEvent("https://a.kz"))
+	p.Publish(testEvent("https://b.kz"))
+	<-o.started
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	err := p.Close(ctx)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.NotContains(t, err.Error(), "stop audit workers")
+	assert.True(t, o.finished.Load(), "Close must not return while an observer is in use")
 }
