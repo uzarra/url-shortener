@@ -1,3 +1,4 @@
+// Package repository provides in-memory, file and PostgreSQL URL storages.
 package repository
 
 import (
@@ -8,13 +9,19 @@ import (
 	"github.com/uzarra/url-shortener/internal/model"
 )
 
+// Errors returned by all storages.
 var (
-	ErrNotFound      = errors.New("url not found")
+	// ErrNotFound means that there is no such URL.
+	ErrNotFound = errors.New("url not found")
+	// ErrAlreadyExists means that the short ID is already taken.
 	ErrAlreadyExists = errors.New("id already exists")
-	ErrConflict      = errors.New("url conflict")
-	ErrDeleted       = errors.New("url deleted")
+	// ErrConflict means that the original URL is already stored.
+	ErrConflict = errors.New("url conflict")
+	// ErrDeleted means that the URL has been deleted by its owner.
+	ErrDeleted = errors.New("url deleted")
 )
 
+// Storage keeps URLs in memory. It is safe for concurrent use.
 type Storage struct {
 	mu         sync.RWMutex
 	urls       map[string]string
@@ -24,6 +31,7 @@ type Storage struct {
 	deleted    map[string]struct{}
 }
 
+// NewStorage returns an empty Storage.
 func NewStorage() *Storage {
 	return &Storage{
 		urls:       make(map[string]string),
@@ -34,6 +42,8 @@ func NewStorage() *Storage {
 	}
 }
 
+// Save stores url. It returns ErrAlreadyExists if the short ID is taken and
+// ErrConflict if the original URL is already stored.
 func (s *Storage) Save(_ context.Context, url model.URL) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -55,6 +65,8 @@ func (s *Storage) Save(_ context.Context, url model.URL) error {
 	return nil
 }
 
+// Load returns the original URL for the short ID. It returns ErrNotFound if
+// there is no such ID and ErrDeleted if the URL has been deleted.
 func (s *Storage) Load(_ context.Context, id string) (originalURL string, err error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -68,6 +80,8 @@ func (s *Storage) Load(_ context.Context, id string) (originalURL string, err er
 	return originalURL, nil
 }
 
+// SaveBatch stores either all urls or none of them. The errors are the same as
+// in Save and also apply to duplicates within the batch.
 func (s *Storage) SaveBatch(_ context.Context, urls []model.URL) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -103,6 +117,8 @@ func (s *Storage) SaveBatch(_ context.Context, urls []model.URL) error {
 	return nil
 }
 
+// GetShortURLByOriginalURL returns the short ID for originalURL, even if the URL
+// has been deleted, or ErrNotFound if it is not stored.
 func (s *Storage) GetShortURLByOriginalURL(_ context.Context, originalURL string) (string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -113,6 +129,8 @@ func (s *Storage) GetShortURLByOriginalURL(_ context.Context, originalURL string
 	return shortID, nil
 }
 
+// GetURLsByUserID returns the user's URLs that are not deleted, in the order they
+// were saved.
 func (s *Storage) GetURLsByUserID(_ context.Context, userID string) ([]model.URL, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -127,6 +145,8 @@ func (s *Storage) GetURLsByUserID(_ context.Context, userID string) ([]model.URL
 	return result, nil
 }
 
+// DeleteURLs marks the requested URLs as deleted. Unknown URLs and URLs of other
+// users are ignored.
 func (s *Storage) DeleteURLs(_ context.Context, reqs []model.DeleteRequest) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

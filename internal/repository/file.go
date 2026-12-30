@@ -24,6 +24,8 @@ type record struct {
 
 const arrayEnd = "\n]\n"
 
+// FileStorage keeps URLs in memory and persists them to a JSON file. It is safe
+// for concurrent use within a single process.
 type FileStorage struct {
 	mem  *Storage
 	path string
@@ -35,6 +37,9 @@ type FileStorage struct {
 	index map[string]int
 }
 
+// NewFileStorage returns a FileStorage backed by the file at path and restores
+// the URLs saved there. A missing file is not an error; the parent directory is
+// created if needed.
 func NewFileStorage(path string) (*FileStorage, error) {
 	s := &FileStorage{
 		path:  path,
@@ -99,6 +104,9 @@ func (s *FileStorage) restore() error {
 	return nil
 }
 
+// Save writes url to the file and stores it in memory. It returns
+// ErrAlreadyExists if the short ID is taken and ErrConflict if the original URL is
+// already stored.
 func (s *FileStorage) Save(ctx context.Context, url model.URL) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -122,10 +130,14 @@ func (s *FileStorage) Save(ctx context.Context, url model.URL) error {
 	return s.mem.Save(ctx, url)
 }
 
+// Load returns the original URL for the short ID. It returns ErrNotFound if
+// there is no such ID and ErrDeleted if the URL has been deleted.
 func (s *FileStorage) Load(ctx context.Context, id string) (string, error) {
 	return s.mem.Load(ctx, id)
 }
 
+// SaveBatch stores urls with a single file write. If any of them fails the checks
+// of Save or is duplicated within the batch, none are stored.
 func (s *FileStorage) SaveBatch(ctx context.Context, urls []model.URL) error {
 	if len(urls) == 0 {
 		return nil
@@ -167,14 +179,20 @@ func (s *FileStorage) SaveBatch(ctx context.Context, urls []model.URL) error {
 	return s.mem.SaveBatch(ctx, urls)
 }
 
+// GetShortURLByOriginalURL returns the short ID for originalURL, even if the URL
+// has been deleted, or ErrNotFound if it is not stored.
 func (s *FileStorage) GetShortURLByOriginalURL(ctx context.Context, originalURL string) (string, error) {
 	return s.mem.GetShortURLByOriginalURL(ctx, originalURL)
 }
 
+// GetURLsByUserID returns the user's URLs that are not deleted, in the order they
+// were saved.
 func (s *FileStorage) GetURLsByUserID(ctx context.Context, userID string) ([]model.URL, error) {
 	return s.mem.GetURLsByUserID(ctx, userID)
 }
 
+// DeleteURLs marks the requested URLs as deleted and rewrites the file if
+// anything has changed. Unknown URLs and URLs of other users are ignored.
 func (s *FileStorage) DeleteURLs(ctx context.Context, reqs []model.DeleteRequest) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

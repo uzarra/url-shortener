@@ -8,6 +8,8 @@ import (
 	"github.com/rs/zerolog"
 )
 
+// Logger returns middleware that logs the URI, method, duration, status and
+// response size of every request.
 func Logger(log zerolog.Logger) func(next http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

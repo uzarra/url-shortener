@@ -1,3 +1,4 @@
+// Command client sends sample requests to a locally running URL shortener.
 package main
 
 import (
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/go-resty/resty/v2"
+
 	"github.com/uzarra/url-shortener/internal/api"
 )
 
